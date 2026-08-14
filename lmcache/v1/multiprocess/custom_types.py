@@ -207,6 +207,16 @@ class CBUnifiedLookupResult:
     prefix_coverage_tokens: int
     non_prefix_segments: list[CBMatchResult]
     segmented_prefix_segments: list[CBMatchResult] = field(default_factory=list)
+    # Prompt-end snapshot hit (recurrent hybrids): a stored prompt is a
+    # STRICT prefix of this query. snapshot_tokens = its full length (0 =
+    # none); snapshot_sizes = blob section byte lengths echoed from
+    # CB_SNAPSHOT_PUT. The blob moves via CB_SNAPSHOT_GET.
+    snapshot_tokens: int = 0
+    snapshot_sizes: list[int] = field(default_factory=list)
+    # Chain hashes of the covered whole chunks: lets the worker load their
+    # KV via the synchronous CB retrieve instead of the deferred prefix
+    # leg.
+    snapshot_chunk_hashes: list[bytes] = field(default_factory=list)
 
 
 _CUSTOMERIZED_SERIALIZERS = {

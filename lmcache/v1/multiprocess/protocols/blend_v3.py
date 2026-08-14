@@ -15,6 +15,10 @@ REQUEST_NAMES = [
     "CB_UNREGISTER_ROPE_V3",
     "CB_RETRIEVE_PRE_COMPUTED_V3",
     "CB_UNIFIED_LOOKUP",
+    "AUX_PUT",
+    "AUX_GET_BY_HASH_IPC",
+    "CB_SNAPSHOT_PUT",
+    "CB_SNAPSHOT_GET",
 ]
 
 
@@ -78,6 +82,62 @@ def get_protocol_definitions() -> dict[str, ProtocolDefinition]:
             # Nullable: handler returns None to defer until both the prefix and
             # the sparse chunks are in L1 (mirrors dense QUERY_PREFETCH_STATUS).
             response_class=CBUnifiedLookupResult | None,
+            handler_type=HandlerType.BLOCKING,
+        ),
+        # Opaque per-chunk blob store, content-hash keyed (see AuxBlobStore).
+        # Payload: (key, group, sizes, blob_ipc). Returns: success.
+        "AUX_PUT": ProtocolDefinition(
+            payload_classes=[
+                IPCCacheServerKey,
+                int,
+                list[int],
+                DeviceIPCWrapper,
+            ],
+            response_class=bool,
+            handler_type=HandlerType.BLOCKING,
+        ),
+        # GPU-IPC retrieve into a worker-exported buffer, event-gated.
+        # Payload: (key, group, chunk_hashes, sizes, dst_ipc, instance_id,
+        #           event_ipc_handle). Returns: (event_ipc_handle, ok).
+        "AUX_GET_BY_HASH_IPC": ProtocolDefinition(
+            payload_classes=[
+                IPCCacheServerKey,
+                int,
+                list[bytes],
+                list[int],
+                DeviceIPCWrapper,
+                int,
+                bytes,
+            ],
+            response_class=tuple[bytes, bool],
+            handler_type=HandlerType.BLOCKING,
+        ),
+        # Prompt-end snapshot store (opaque blob; keyed by chain hash + tail
+        # tokens + worker id — state is TP-sharded).
+        # Payload: (key [full prompt tokens], sizes, blob_ipc, instance_id,
+        #           event_ipc_handle). Returns: success.
+        "CB_SNAPSHOT_PUT": ProtocolDefinition(
+            payload_classes=[
+                IPCCacheServerKey,
+                list[int],
+                DeviceIPCWrapper,
+                int,
+                bytes,
+            ],
+            response_class=bool,
+            handler_type=HandlerType.BLOCKING,
+        ),
+        # Fetch the snapshot promised by a CB_UNIFIED_LOOKUP hit (CUDA IPC,
+        # event-gated). Payload: (key, dst_ipc, instance_id,
+        # event_ipc_handle). Returns: (event_ipc_handle, ok).
+        "CB_SNAPSHOT_GET": ProtocolDefinition(
+            payload_classes=[
+                IPCCacheServerKey,
+                DeviceIPCWrapper,
+                int,
+                bytes,
+            ],
+            response_class=tuple[bytes, bool],
             handler_type=HandlerType.BLOCKING,
         ),
     }
