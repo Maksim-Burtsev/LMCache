@@ -73,6 +73,10 @@ logger = init_logger(__name__)
 
 #: Distinct no-op-success reasons already reported (bounded: a fixed set of
 #: call sites), so the log costs nothing after the first occurrence of each.
+#: Once-guard for the --separate-object-groups limitation warning:
+#: _resolve_cb_read_layouts runs per request on both legs.
+_SEPARATED_LAYOUT_WARNED = False
+
 _NOOP_REASONS_SEEN: set[str] = set()
 
 
@@ -1176,7 +1180,37 @@ class BlendV3Module(InstanceLivenessTarget):
         read = _classify_cb_read_groups(
             attn_desc.num_object_groups, attn_desc.group_kinds
         )
-        return read, layouts, attn_desc
+        # Narrow the descriptor to the read set so the fold stride matches
+        # _poll_prefix_leg's divisor.
+        read_attn_desc = AttnWindowDesc(
+            num_chunks_in_sw=[attn_desc.num_chunks_in_sw[g] for g in read.gids],
+            world_size=attn_desc.world_size,
+            group_kinds=(
+                tuple(attn_desc.group_kinds[g] for g in read.gids)
+                if attn_desc.group_kinds
+                else ()
+            ),
+        )
+        global _SEPARATED_LAYOUT_WARNED
+        if attn_desc.num_object_groups > 1 and not _SEPARATED_LAYOUT_WARNED:
+            _SEPARATED_LAYOUT_WARNED = True
+            # DO NOT narrow the prefix leg's keys to attention-only: coverage
+            # returns, but aux keys stop being read-locked, the std retrieve then
+            # fails, and the result is wrong output (or, with failure flagging, an
+            # engine kill -- vLLM's hybrid recovery is not implemented yet).
+            # KNOWN LIMITATION: under separation the store skips covered chunks'
+            # aux objects while the fold gates each chunk on ALL read groups, so
+            # prefix coverage computes 0 and prefix hits degrade to blend scatters.
+            # Fix the lock/coverage rules before enabling this flag for
+            # prefix-bearing traffic.
+            logger.warning(
+                "CacheBlend: --separate-object-groups is enabled (%d object "
+                "groups). The prefix leg does not resolve its keys under this "
+                "layout, so prefix hits degrade to blend scatters; expect a "
+                "large TTFT regression on prefix-heavy traffic.",
+                attn_desc.num_object_groups,
+            )
+        return read, layouts, read_attn_desc
 
     def _sparse_prefetch_submit(
         self,
