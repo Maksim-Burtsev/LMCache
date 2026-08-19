@@ -1652,7 +1652,7 @@ class LMCacheMPWorkerAdapter:
                     request_id,
                 )
 
-        for request_id, (r_future, _) in self.retrieve_futures.items():
+        for request_id, (r_future, r_block_ids) in self.retrieve_futures.items():
             if not r_future.query():
                 continue
 
@@ -1666,6 +1666,12 @@ class LMCacheMPWorkerAdapter:
                     request_id,
                     r_result,
                 )
+                # Still report the request finished (else an async load
+                # hangs in WAITING_FOR_REMOTE_KVS), but flag its blocks so
+                # vLLM recomputes them via invalid_block_ids -- reporting
+                # success without flagging made the forward run over blocks
+                # the server never wrote (silent garbage).
+                self.error_block_ids.update(r_block_ids)
 
         # Remove the finished requests from the tracking dicts
         for request_id in finished_stores:

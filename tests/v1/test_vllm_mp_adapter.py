@@ -525,6 +525,49 @@ def test_dropped_retrieve_reported_once_via_healthy_get_finished(
     assert finished_retrieves == set()
 
 
+def test_failed_retrieve_flags_its_blocks_for_recompute(fake_adapter) -> None:
+    """A retrieve that COMPLETES but reports failure must flag its blocks.
+
+    The request has to be reported finished or an async load hangs in
+    WAITING_FOR_REMOTE_KVS -- but reporting it without flagging the blocks
+    tells vLLM the KV arrived, and the forward then runs over blocks the
+    server never wrote (observed: garbage completions instead of the
+    full-recompute text). Flagging routes the failure through
+    ``invalid_block_ids`` so vLLM recomputes the affected range.
+    """
+    adapter, _send_mock, _ = fake_adapter
+    adapter.transfer_ctx = MagicMock()
+
+    future = MagicMock()
+    future.query.return_value = True
+    future.result.return_value = False  # server says: retrieve did not happen
+    adapter.retrieve_futures["req-1"] = (future, [7, 8, 9])
+
+    _ret_stores, finished_retrieves = adapter.get_finished(set())
+
+    # Reported finished (or the request would hang) ...
+    assert finished_retrieves == {"req-1"}
+    # ... AND flagged, so the range is recomputed rather than trusted.
+    assert adapter.get_block_ids_with_load_errors() == {7, 8, 9}
+    # Drained after reporting.
+    assert adapter.get_block_ids_with_load_errors() == set()
+
+
+def test_successful_retrieve_flags_nothing(fake_adapter) -> None:
+    """The happy path must not flag blocks, or every load would be recomputed."""
+    adapter, _send_mock, _ = fake_adapter
+    adapter.transfer_ctx = MagicMock()
+
+    future = MagicMock()
+    future.query.return_value = True
+    future.result.return_value = True
+    adapter.retrieve_futures["req-1"] = (future, [7, 8, 9])
+
+    _ret_stores, finished_retrieves = adapter.get_finished(set())
+    assert finished_retrieves == {"req-1"}
+    assert adapter.get_block_ids_with_load_errors() == set()
+
+
 def test_shutdown_stops_heartbeat_before_unregister(fake_adapter) -> None:
     """shutdown() stops the heartbeat before sending UNREGISTER, so no
     stray heartbeat ping can race the closing mq_client."""
